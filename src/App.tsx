@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { PoseLandmarker, PoseLandmarkerResult } from "@mediapipe/tasks-vision";
 import {
+  EXERCISES,
+  chainAngle,
   createPoseLandmarker,
   drawSkeleton,
-  kneeAngle,
-  sideVisibility,
-  squatDepthFeedback,
+  exerciseFeedback,
+  mostVisibleSide,
+  type ExerciseId,
 } from "./pose.ts";
 import "./App.css";
 
@@ -26,12 +28,14 @@ export default function App() {
   const fpsFramesRef = useRef(0);
   const fpsWindowStartRef = useRef(0);
   const lastUiUpdateRef = useRef(0);
+  const exerciseRef = useRef<ExerciseId>("squat");
 
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string | null>(null);
   const [fps, setFps] = useState(0);
-  const [leftKnee, setLeftKnee] = useState<number | null>(null);
-  const [rightKnee, setRightKnee] = useState<number | null>(null);
+  const [exercise, setExercise] = useState<ExerciseId>("squat");
+  const [leftAngle, setLeftAngle] = useState<number | null>(null);
+  const [rightAngle, setRightAngle] = useState<number | null>(null);
   const [primarySide, setPrimarySide] = useState<"left" | "right" | null>(null);
 
   useEffect(() => {
@@ -41,6 +45,19 @@ export default function App() {
       landmarkerRef.current?.close();
     };
   }, []);
+
+  function resetAngleState() {
+    setLeftAngle(null);
+    setRightAngle(null);
+    setPrimarySide(null);
+  }
+
+  function selectExercise(next: ExerciseId) {
+    if (next === exerciseRef.current) return;
+    exerciseRef.current = next;
+    setExercise(next);
+    resetAngleState();
+  }
 
   function stopLoop() {
     cancelAnimationFrame(rafRef.current);
@@ -78,31 +95,23 @@ export default function App() {
 
         const landmarks = result.landmarks[0];
         if (landmarks) {
-          const left = kneeAngle(landmarks, "left");
-          const right = kneeAngle(landmarks, "right");
-          const leftVis = sideVisibility(landmarks, "left");
-          const rightVis = sideVisibility(landmarks, "right");
-          const side =
-            leftVis >= 0.5 || rightVis >= 0.5
-              ? leftVis >= rightVis
-                ? "left"
-                : "right"
-              : null;
+          const { chain } = EXERCISES[exerciseRef.current];
+          const left = chainAngle(landmarks, "left", chain);
+          const right = chainAngle(landmarks, "right", chain);
+          const side = mostVisibleSide(landmarks, chain);
 
-          drawSkeleton(ctx, landmarks, width, height, side);
+          drawSkeleton(ctx, landmarks, width, height, side, chain);
           if (now - lastUiUpdateRef.current >= 100) {
             lastUiUpdateRef.current = now;
-            setLeftKnee(left);
-            setRightKnee(right);
+            setLeftAngle(left);
+            setRightAngle(right);
             setPrimarySide(side);
           }
         } else {
           ctx.clearRect(0, 0, width, height);
           if (now - lastUiUpdateRef.current >= 100) {
             lastUiUpdateRef.current = now;
-            setLeftKnee(null);
-            setRightKnee(null);
-            setPrimarySide(null);
+            resetAngleState();
           }
         }
       }
@@ -167,13 +176,12 @@ export default function App() {
     canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
     setStatus("idle");
     setFps(0);
-    setLeftKnee(null);
-    setRightKnee(null);
-    setPrimarySide(null);
+    resetAngleState();
   }
 
-  const primaryAngle = primarySide === "right" ? rightKnee : leftKnee;
-  const depth = squatDepthFeedback(primaryAngle);
+  const currentExercise = EXERCISES[exercise];
+  const primaryAngle = primarySide === "right" ? rightAngle : leftAngle;
+  const feedback = exerciseFeedback(primaryAngle, currentExercise);
 
   return (
     <main className="app">
@@ -188,9 +196,9 @@ export default function App() {
                 : "Press Start to allow camera access and begin pose detection."}
             </div>
           )}
-          {status === "running" && depth.label && (
-            <div className={`hud ${depth.className}`}>
-              <p className="hud-label">{depth.label}</p>
+          {status === "running" && feedback.label && (
+            <div className={`hud ${feedback.className}`}>
+              <p className="hud-label">{feedback.label}</p>
               <p className="hud-angle">
                 {formatDeg(primaryAngle)}
                 {primaryAngle !== null && <small>°</small>}
@@ -202,6 +210,22 @@ export default function App() {
 
       <aside className="panel">
         <div className="card toolbar-card">
+          <div className="exercise-toggle" role="group" aria-label="Exercise">
+            {Object.values(EXERCISES).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={exercise === item.id ? undefined : "secondary"}
+                aria-pressed={exercise === item.id}
+                onClick={() => selectExercise(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          {currentExercise.setupHint && (
+            <p className="setup-hint">{currentExercise.setupHint}</p>
+          )}
           <div className="toolbar">
             <button type="button" onClick={start} disabled={status === "loading" || status === "running"}>
               Start
@@ -223,41 +247,36 @@ export default function App() {
         </div>
 
         <div className="card">
-          <h2>Knee angle · squat</h2>
-          <div className={`metric squat-metric ${depth.className}`}>
+          <h2>{currentExercise.panelTitle}</h2>
+          <div className={`metric squat-metric ${feedback.className}`}>
             {formatDeg(primaryAngle)}
             {primaryAngle !== null && <small>°</small>}
           </div>
-          {depth.label && <p className={`feedback ${depth.className}`}>{depth.label}</p>}
+          {feedback.label && <p className={`feedback ${feedback.className}`}>{feedback.label}</p>}
           <p className="status">
             {primarySide === "left"
-              ? "Using left leg (more visible)"
+              ? `Using left ${currentExercise.limb} (more visible)`
               : primarySide === "right"
-                ? "Using right leg (more visible)"
-                : "No pose / knee not visible enough"}
+                ? `Using right ${currentExercise.limb} (more visible)`
+                : `No pose / ${currentExercise.joint} not visible enough`}
           </p>
           <div className="split">
             <div>
               <h2>Left</h2>
               <div className="metric">
-                {formatDeg(leftKnee)}
-                {leftKnee !== null && <small>°</small>}
+                {formatDeg(leftAngle)}
+                {leftAngle !== null && <small>°</small>}
               </div>
             </div>
             <div>
               <h2>Right</h2>
               <div className="metric">
-                {formatDeg(rightKnee)}
-                {rightKnee !== null && <small>°</small>}
+                {formatDeg(rightAngle)}
+                {rightAngle !== null && <small>°</small>}
               </div>
             </div>
           </div>
-          <p className="hint">
-            Color is a depth threshold only, not full form. Standing is usually ~170–180°. At
-            the bottom of a squat, ~70–90°. Film from the side: a front view flattens the 2D
-            angle so it will not match real knee flexion. The hip–knee–ankle chain is
-            highlighted in yellow.
-          </p>
+          <p className="hint">{currentExercise.hint}</p>
         </div>
       </aside>
     </main>

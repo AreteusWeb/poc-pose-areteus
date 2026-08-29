@@ -47,6 +47,24 @@
   text-align: center;
 }
 
+.exercise-toggle {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.exercise-toggle button {
+  flex: 1;
+  padding: 10px 8px;
+  font-size: 13px;
+}
+
+.setup-hint {
+  margin: 0 0 10px;
+  color: #8ea0b5;
+  font-size: 12px;
+}
+
 .toolbar {
   display: flex;
   gap: 8px;
